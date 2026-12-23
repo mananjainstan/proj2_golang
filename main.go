@@ -1,3 +1,4 @@
+
 package main
 
 import (
@@ -5,95 +6,226 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 	_ "github.com/go-sql-driver/mysql"
 )
 
-// global Database pointer for handlers to use
 var db *sql.DB
 
 type Task struct {
+	ID               int    `json:"id"`
 	Description      string `json:"description"`
 	CreatedTimestamp string `json:"createdTimestamp"`
 }
-
-// TODO: Implement API Error Handling
-// type ErrorResponse struct {
-// 	Error   string `json:"error"`
-// 	Message string `json:"message"`
-// 	Detail  string `json:"detail"`
-// }
 
 func getHealth(c *gin.Context) {
 	err := db.Ping()
 
 	if err != nil {
 		log.Printf("Error pinging MySQL database: %s\n", err.Error())
-		c.Writer.WriteHeader(http.StatusInternalServerError)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Database connection failed",
+		})
 		return
 	}
 
 	log.Println("Successful ping")
-	c.Writer.WriteHeader(http.StatusOK)
+	c.JSON(http.StatusOK, gin.H{
+		"message": "Database connected successfully",
+	})
 }
 
 func getTasks(c *gin.Context) {
 	log.Println("Attempting query to Task table")
 
-	// Query Task Table
-	rows, err := db.Query("SELECT description, created_timestamp FROM Tasks")
+	rows, err := db.Query("SELECT id, description, created_timestamp FROM Tasks")
 	if err != nil {
 		log.Printf("Error querying Task table: %s\n", err.Error())
-		c.Writer.WriteHeader(http.StatusInternalServerError)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch tasks"})
 		return
 	}
 	defer rows.Close()
 
 	var tasks []Task
+
 	for rows.Next() {
 		var task Task
-		err := rows.Scan(&task.Description, &task.CreatedTimestamp)
+
+		err := rows.Scan(&task.ID, &task.Description, &task.CreatedTimestamp)
 		if err != nil {
 			log.Printf("Error converting rows: %s\n", err.Error())
-			c.Writer.WriteHeader(http.StatusInternalServerError)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to read tasks"})
 			return
 		}
+
 		tasks = append(tasks, task)
 	}
 
-	// Return response
+	if err := rows.Err(); err != nil {
+		log.Printf("Rows error: %s\n", err.Error())
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to read tasks"})
+		return
+	}
+
 	c.JSON(http.StatusOK, tasks)
 }
+
+// POST function to create a task
+func createTask(c *gin.Context) {
+	var input Task
+
+	err := c.ShouldBindJSON(&input)
+	if err != nil {
+		log.Printf("Bad JSON error: %s\n", err.Error())
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid JSON"})
+		return
+	}
+
+	if input.Description == "" {
+		log.Println("Description is empty")
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Description cannot be empty"})
+		return
+	}
+
+	result, err := db.Exec(
+		"INSERT INTO Tasks (description) VALUES (?)",
+		input.Description,
+	)
+
+	if err != nil {
+		log.Printf("Error inserting the task: %s\n", err.Error())
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create task"})
+		return
+	}
+
+	id, err := result.LastInsertId()
+	if err != nil {
+		log.Printf("Reading ID failed: %s\n", err.Error())
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get task ID"})
+		return
+	}
+
+	c.JSON(http.StatusCreated, gin.H{"id": id})
+}
+
+
+func idNotExist(id int) bool {
+	var taskID int
+
+	err := db.QueryRow(
+		"SELECT id FROM Tasks WHERE id = ?",
+		id,
+	).Scan(&taskID)
+
+	if err == sql.ErrNoRows {
+		return true
+	}
+
+	if err != nil {
+		log.Println("Error checking ID:", err)
+		return true
+	}
+
+	return false
+}
+
+func deleteTask(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+
+	if err != nil || id <= 0 {
+		log.Println("Invalid Id Format")
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "Invalid Id Format",
+		})
+		return
+	}
+
+	if idNotExist(id) {
+		log.Println("Id does not exist")
+		c.JSON(http.StatusNotFound, gin.H{
+			"error": "Id does not exist",
+		})
+		return
+	}
+
+	result, err := db.Exec(
+		"DELETE FROM Tasks WHERE id = ?",
+		id,
+	)
+
+	if err != nil {
+		log.Printf("Error in deleting the Task: %s", err.Error())
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Failed to delete task",
+		})
+		return
+	}
+
+	rowsAffected, err := result.RowsAffected()
+
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Failed to verify deletion",
+		})
+		return
+	}
+
+	if rowsAffected == 0 {
+		c.JSON(http.StatusNotFound, gin.H{
+			"error": "Task not found",
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"message": "Task deleted successfully",
+	})
+}
+
+ 
+	
 
 func main() {
 	router := gin.Default()
 
-	// Get MYSQL variables
-	username := os.Getenv("MYSQL_USER")
-	password := os.Getenv("MYSQL_PASSWORD")
-	host := os.Getenv("MYSQL_HOST")
-	port := os.Getenv("MYSQL_PORT")
-	database := os.Getenv("MYSQL_DATABASE")
+	// Docker MySQL configuration
+	username := "root"
+	password := "12345"
+	host := "127.0.0.1"
+	port := "3306"
+	database := "sample"
 
 	log.Println("Attempting to open MySQL connection")
 
-	// Establish DB connection.
-	// Format: USER:PASSWORD@tcp(HOST:PORT)/DATABASE
-	conn, err := sql.Open("mysql", fmt.Sprintf("%s:%s@tcp(%s:%s)/%s", username, password, host, port, database))
+	dsn := fmt.Sprintf(
+		"%s:%s@tcp(%s:%s)/%s",
+		username, password, host, port, database,
+	)
 
+	conn, err := sql.Open("mysql", dsn)
 	if err != nil {
 		log.Fatalf("Error opening MySQL connection: %s", err.Error())
 	}
 
 	db = conn
+	defer db.Close()
+
+	if err := db.Ping(); err != nil {
+		log.Fatalf("MySQL connection failed: %s", err.Error())
+	}
+
+	log.Println("Successfully connected to Docker MySQL!")
+
+	router.SetTrustedProxies(nil)
 
 	router.GET("/health", getHealth)
 	router.GET("/tasks", getTasks)
+	router.POST("/tasks", createTask)
+	router.DELETE("/tasks/:id", deleteTask)
 
 	err = router.Run(":8090")
-
 	if err != nil {
 		log.Fatal(err)
 	}
