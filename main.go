@@ -184,6 +184,46 @@ func deleteTask(c *gin.Context) {
 	})
 }
 
+
+func getTaskById(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+
+	if err != nil || id <= 0 {
+		log.Println("Invalid Id Format")
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "Id must be a number",
+		})
+		return
+	}
+
+	var task Task
+
+	err = db.QueryRow(
+		"SELECT id, description, created_timestamp FROM Tasks WHERE id = ?",
+		id,
+	).Scan(&task.ID, &task.Description, &task.CreatedTimestamp)
+
+	if err == sql.ErrNoRows {
+		log.Println("Task does not exist")
+		c.JSON(http.StatusNotFound, gin.H{
+			"error": "Task not found",
+		})
+		return
+	}
+
+	if err != nil {
+		log.Printf("Error fetching the row from DB: %s\n", err.Error())
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Could not fetch task",
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, task)
+}
+
+
+
  
 	
 
@@ -208,7 +248,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("Error opening MySQL connection: %s", err.Error())
 	}
-
 	db = conn
 	defer db.Close()
 
@@ -222,8 +261,10 @@ func main() {
 
 	router.GET("/health", getHealth)
 	router.GET("/tasks", getTasks)
+	router.GET("/tasks/:id", getTaskById)
 	router.POST("/tasks", createTask)
 	router.DELETE("/tasks/:id", deleteTask)
+
 
 	err = router.Run(":8090")
 	if err != nil {
